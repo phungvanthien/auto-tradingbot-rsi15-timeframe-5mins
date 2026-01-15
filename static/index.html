@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>SeerBOT Bollinger & DCA BOT Dashboard</title>
+    <title>SeerBOT RSI Trading Bot Dashboard</title>
     <link rel="icon" href="data:,">
     <style>
         * {
@@ -263,7 +263,7 @@
 <body>
     <div class="container">
         <div class="header">
-            <h1>🤖 SeerBOT Bollinger & DCA BOT</h1>
+            <h1>🤖 SeerBOT RSI Trading Bot</h1>
             <div>
                 <strong>Wallet:</strong> <span id="wallet-address">Loading...</span>
             </div>
@@ -299,17 +299,23 @@
             </div>
 
             <div class="card" style="margin-bottom: 0;">
-                <h2>📊 Bollinger Bands</h2>
-                <div id="bollinger-info">
+                <h2>📊 RSI (Relative Strength Index)</h2>
+                <div id="rsi-info">
                     <div class="loading">Đang tải...</div>
                 </div>
             </div>
         </div>
 
         <div class="card">
-            <h2>📈 Biểu đồ SOL/USDC với Bollinger Bands (Timeframe: 5 phút)</h2>
+            <h2>📈 Biểu đồ SOL/USDC với RSI (Timeframe: 5 phút)</h2>
             <div class="chart-container">
                 <canvas id="price-chart"></canvas>
+            </div>
+        </div>
+        <div class="card">
+            <h2>📊 Biểu đồ RSI (Relative Strength Index)</h2>
+            <div class="chart-container">
+                <canvas id="rsi-chart"></canvas>
             </div>
         </div>
 
@@ -361,8 +367,7 @@
                         <th>Loại lệnh</th>
                         <th>Số lượng</th>
                         <th>Giá vào lệnh</th>
-                        <th>Band trên</th>
-                        <th>Band dưới</th>
+                        <th>RSI14</th>
                         <th>Phí (SOL)</th>
                         <th>Phí (USDC)</th>
                         <th>Lợi nhuận (USDC)</th>
@@ -372,9 +377,10 @@
                 </thead>
                 <tbody id="trades-body">
                     <tr>
-                        <td colspan="12" class="loading">Đang tải dữ liệu...</td>
+                        <td colspan="11" class="loading">Đang tải dữ liệu...</td>
                     </tr>
                 </tbody>
+                <tfoot id="trades-foot"></tfoot>
             </table>
             <div id="pagination-controls" style="display: flex; justify-content: center; align-items: center; gap: 10px; margin-top: 20px; flex-wrap: wrap;">
             </div>
@@ -389,6 +395,7 @@
         
         // Khởi tạo biểu đồ
         let priceChart = null;
+        let rsiChart = null;
         let portfolioChartSOL = null;
         let portfolioChartUSDC = null;
         
@@ -497,36 +504,6 @@
                             tension: 0.1
                         },
                         {
-                            label: 'Upper Bollinger Band',
-                            data: [],
-                            borderColor: '#9ca3af',
-                            backgroundColor: 'rgba(156, 163, 175, 0.1)',
-                            borderWidth: 1.5,
-                            borderDash: [5, 5],
-                            fill: false,
-                            tension: 0.1
-                        },
-                        {
-                            label: 'Middle Band (SMA)',
-                            data: [],
-                            borderColor: '#10b981',
-                            backgroundColor: 'rgba(16, 185, 129, 0.1)',
-                            borderWidth: 1.5,
-                            borderDash: [3, 3],
-                            fill: false,
-                            tension: 0.1
-                        },
-                        {
-                            label: 'Lower Bollinger Band',
-                            data: [],
-                            borderColor: '#9ca3af',
-                            backgroundColor: 'rgba(156, 163, 175, 0.1)',
-                            borderWidth: 1.5,
-                            borderDash: [5, 5],
-                            fill: false,
-                            tension: 0.1
-                        },
-                        {
                             label: 'BUY',
                             type: 'scatter',
                             data: [],
@@ -604,6 +581,85 @@
                         mode: 'nearest',
                         axis: 'x',
                         intersect: false
+                    }
+                }
+            });
+        }
+        
+        function initRsiChart() {
+            const ctx = document.getElementById('rsi-chart');
+            if (!ctx) return;
+            
+            rsiChart = new Chart(ctx, {
+                type: 'line',
+                data: {
+                    labels: [],
+                    datasets: [
+                        {
+                            label: 'RSI',
+                            data: [],
+                            borderColor: '#667eea',
+                            backgroundColor: 'rgba(102, 126, 234, 0.1)',
+                            borderWidth: 2,
+                            fill: false,
+                            tension: 0.1
+                        },
+                        {
+                            label: 'Overbought (70)',
+                            data: [],
+                            borderColor: '#ef4444',
+                            backgroundColor: 'rgba(239, 68, 68, 0.1)',
+                            borderWidth: 1,
+                            borderDash: [5, 5],
+                            fill: false
+                        },
+                        {
+                            label: 'Oversold (30)',
+                            data: [],
+                            borderColor: '#10b981',
+                            backgroundColor: 'rgba(16, 185, 129, 0.1)',
+                            borderWidth: 1,
+                            borderDash: [5, 5],
+                            fill: false
+                        }
+                    ]
+                },
+                options: {
+                    responsive: true,
+                    maintainAspectRatio: false,
+                    plugins: {
+                        legend: {
+                            display: true,
+                            position: 'top',
+                        },
+                        tooltip: {
+                            mode: 'index',
+                            intersect: false
+                        }
+                    },
+                    scales: {
+                        y: {
+                            type: 'linear',
+                            display: true,
+                            position: 'left',
+                            min: 0,
+                            max: 100,
+                            title: {
+                                display: true,
+                                text: 'RSI'
+                            }
+                        },
+                        x: {
+                            title: {
+                                display: true,
+                                text: 'Thời gian (5 giờ gần nhất, mỗi nhãn = 5 phút)'
+                            },
+                            ticks: {
+                                autoSkip: true,
+                                maxTicksLimit: 12, // Cùng với price chart
+                                stepSize: 1
+                            }
+                        }
                     }
                 }
             });
@@ -894,7 +950,15 @@
             chart.update('none');
         }
         
-        function updateChart(priceHistory, bandHistory, trades, currentPrice) {
+        // Hàm chung để format thời gian thành label (đồng bộ cho cả hai biểu đồ)
+        function formatTimeLabel(timestamp) {
+            const t = new Date(timestamp);
+            // Làm tròn phút về bội số của 5 để phù hợp với timeframe 5 phút
+            const minutes = Math.floor(t.getMinutes() / 5) * 5;
+            return `${t.getHours().toString().padStart(2,'0')}:${minutes.toString().padStart(2,'0')}`;
+        }
+        
+        function updateChart(priceHistory, rsiHistory, trades, currentPrice) {
             if (!priceChart) {
                 initChart();
             }
@@ -907,62 +971,22 @@
                     priceChart.data.datasets.forEach(dataset => dataset.data = []);
                     priceChart.update('none');
                 }
+                // Cũng cập nhật RSI chart với dữ liệu rỗng
+                if (rsiChart) {
+                    rsiChart.data.labels = [];
+                    rsiChart.data.datasets.forEach(dataset => dataset.data = []);
+                    rsiChart.update('none');
+                }
                 return;
             }
             
             console.log('Updating chart with', priceHistory.length, 'price points');
             
-            // Tạo nhãn trục X theo timestamp (HH:MM), tối đa 60 điểm (5 giờ với timeframe 5 phút)
-            const labels = priceHistory.map(p => {
-                const t = new Date(p.timestamp);
-                // Hiển thị cả giờ và phút, làm tròn phút về bội số của 5 để phù hợp với timeframe 5 phút
-                const minutes = Math.floor(t.getMinutes() / 5) * 5;
-                return `${t.getHours().toString().padStart(2,'0')}:${minutes.toString().padStart(2,'0')}`;
-            });
+            // Tạo nhãn trục X theo timestamp (HH:MM), sử dụng hàm chung formatTimeLabel
+            const labels = priceHistory.map(p => formatTimeLabel(p.timestamp));
             
             // Dữ liệu giá
             const priceData = priceHistory.map(p => p.price);
-            
-            // Dữ liệu Bollinger Bands từ server (ưu tiên bandHistory)
-            let upperData = [];
-            let middleData = [];
-            let lowerData = [];
-
-            if (bandHistory && bandHistory.length > 0) {
-                // Căn chỉnh độ dài với priceHistory
-                const offset = priceHistory.length - bandHistory.length;
-                for (let i = 0; i < priceHistory.length; i++) {
-                    const idx = i - offset;
-                    if (idx >= 0 && idx < bandHistory.length) {
-                        upperData.push(bandHistory[idx].upper ?? null);
-                        middleData.push(bandHistory[idx].middle ?? null);
-                        lowerData.push(bandHistory[idx].lower ?? null);
-                    } else {
-                        upperData.push(null);
-                        middleData.push(null);
-                        lowerData.push(null);
-                    }
-                }
-            } else {
-                // Fallback: tự tính Bollinger từ priceHistory nếu đủ dữ liệu
-                const period = 20;
-                const stdDev = 2.0;
-                for (let i = 0; i < priceHistory.length; i++) {
-                    if (i < period - 1) {
-                        upperData.push(null);
-                        middleData.push(null);
-                        lowerData.push(null);
-                    } else {
-                        const slice = priceHistory.slice(i - period + 1, i + 1).map(p => p.price);
-                        const sma = slice.reduce((a, b) => a + b, 0) / slice.length;
-                        const variance = slice.reduce((sum, price) => sum + Math.pow(price - sma, 2), 0) / slice.length;
-                        const stdDeviation = Math.sqrt(variance);
-                        middleData.push(sma);
-                        upperData.push(sma + (stdDev * stdDeviation));
-                        lowerData.push(sma - (stdDev * stdDeviation));
-                    }
-                }
-            }
             
             // Chuẩn bị map nhãn -> index để đặt điểm BUY/SELL
             const labelIndexMap = new Map();
@@ -973,28 +997,62 @@
             const sellData = new Array(labels.length).fill(null);
             const annotations = [];
             
+            // Đếm số lệnh tại mỗi index để hiển thị offset khi có nhiều lệnh cùng thời điểm
+            const buyCountAtIdx = new Map();
+            const sellCountAtIdx = new Map();
+            
             if (trades && trades.length > 0) {
-                trades.forEach(tr => {
-                    const t = new Date(tr.timestamp);
-                    // Làm tròn phút về bội số của 5 cho timeframe 5 phút
-                    const minutes = Math.floor(t.getMinutes() / 5) * 5;
-                    const lb = `${t.getHours().toString().padStart(2,'0')}:${minutes.toString().padStart(2,'0')}`;
-                    const idx = labelIndexMap.get(lb);
+                // Sắp xếp trades theo thời gian để xử lý tuần tự
+                const sortedTrades = trades.slice().sort((a, b) => 
+                    new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime()
+                );
+                
+                sortedTrades.forEach(tr => {
+                    // Sử dụng hàm chung formatTimeLabel
+                    const lb = formatTimeLabel(tr.timestamp);
+                    let idx = labelIndexMap.get(lb);
+                    
+                    // Nếu không tìm thấy exact match, tìm index gần nhất
+                    if (idx === undefined) {
+                        // Tìm index gần nhất dựa trên timestamp
+                        const tradeTime = new Date(tr.timestamp).getTime();
+                        let minDiff = Infinity;
+                        let closestIdx = -1;
+                        
+                        priceHistory.forEach((ph, i) => {
+                            const phTime = new Date(ph.timestamp).getTime();
+                            const diff = Math.abs(tradeTime - phTime);
+                            if (diff < minDiff) {
+                                minDiff = diff;
+                                closestIdx = i;
+                            }
+                        });
+                        
+                        // Chỉ sử dụng nếu chênh lệch < 5 phút (300000ms)
+                        if (minDiff < 300000 && closestIdx >= 0 && closestIdx < labels.length) {
+                            idx = closestIdx;
+                        }
+                    }
+                    
                     if (idx !== undefined && idx >= 0 && idx < labels.length) {
-                        // Lấy giá trị Bollinger Bands và close price tại thời điểm này
-                        const lowerBand = lowerData[idx];
-                        const upperBand = upperData[idx];
                         const closePrice = priceData[idx]; // Close price tại thời điểm trade
                         
-                        // BUY: chỉ hiển thị khi close price < lower_band (giá dưới band dưới)
-                        if (tr.order_type === 'BUY' && lowerBand !== null && closePrice !== null && closePrice < lowerBand) {
+                        // BUY: hiển thị tất cả lệnh mua
+                        if (tr.order_type === 'BUY' && closePrice !== null) {
+                            // Đếm số lệnh BUY tại index này
+                            const buyCount = (buyCountAtIdx.get(idx) || 0) + 1;
+                            buyCountAtIdx.set(idx, buyCount);
+                            
+                            // Nếu đã có lệnh BUY tại index này, offset vị trí annotation
+                            const offsetX = (buyCount - 1) * 15; // Offset 15px cho mỗi lệnh thêm
                             buyData[idx] = closePrice;
-                            // Thêm annotation chữ "B" màu xanh phía dưới điểm giá (cách 30px)
+                            
+                            // Thêm annotation chữ "B" màu xanh phía dưới điểm giá
                             annotations.push({
                                 type: 'label',
                                 xValue: idx,
                                 yValue: closePrice,
-                                content: 'B',
+                                content: buyCount > 1 ? `B${buyCount}` : 'B', // Hiển thị số nếu có nhiều lệnh
                                 color: '#10b981', // Màu xanh
                                 backgroundColor: 'rgba(16, 185, 129, 0.15)',
                                 borderColor: '#10b981',
@@ -1007,7 +1065,7 @@
                                     x: 'center',
                                     y: 'bottom'
                                 },
-                                xAdjust: 0,
+                                xAdjust: offsetX, // Offset để không chồng lên nhau
                                 yAdjust: 30, // Cách điểm giá 30px về phía dưới
                                 padding: {
                                     top: 2,
@@ -1018,15 +1076,22 @@
                             });
                         }
                         
-                        // SELL: chỉ hiển thị khi close price > upper_band (giá trên band trên)
-                        if (tr.order_type === 'SELL' && upperBand !== null && closePrice !== null && closePrice > upperBand) {
+                        // SELL: hiển thị tất cả lệnh bán
+                        if (tr.order_type === 'SELL' && closePrice !== null) {
+                            // Đếm số lệnh SELL tại index này
+                            const sellCount = (sellCountAtIdx.get(idx) || 0) + 1;
+                            sellCountAtIdx.set(idx, sellCount);
+                            
+                            // Nếu đã có lệnh SELL tại index này, offset vị trí annotation
+                            const offsetX = (sellCount - 1) * 15; // Offset 15px cho mỗi lệnh thêm
                             sellData[idx] = closePrice;
-                            // Thêm annotation chữ "S" màu đỏ phía trên điểm giá (cách 30px)
+                            
+                            // Thêm annotation chữ "S" màu đỏ phía trên điểm giá
                             annotations.push({
                                 type: 'label',
                                 xValue: idx,
                                 yValue: closePrice,
-                                content: 'S',
+                                content: sellCount > 1 ? `S${sellCount}` : 'S', // Hiển thị số nếu có nhiều lệnh
                                 color: '#ef4444', // Màu đỏ
                                 backgroundColor: 'rgba(239, 68, 68, 0.15)',
                                 borderColor: '#ef4444',
@@ -1039,7 +1104,7 @@
                                     x: 'center',
                                     y: 'top'
                                 },
-                                xAdjust: 0,
+                                xAdjust: offsetX, // Offset để không chồng lên nhau
                                 yAdjust: -30, // Cách điểm giá 30px về phía trên
                                 padding: {
                                     top: 2,
@@ -1056,12 +1121,9 @@
             // Cập nhật biểu đồ
             if (priceChart) {
                 priceChart.data.labels = labels;
-                priceChart.data.datasets[0].data = priceData;
-                priceChart.data.datasets[1].data = upperData;
-                priceChart.data.datasets[2].data = middleData;
-                priceChart.data.datasets[3].data = lowerData;
-                priceChart.data.datasets[4].data = buyData;
-                priceChart.data.datasets[5].data = sellData;
+            priceChart.data.datasets[0].data = priceData;
+            priceChart.data.datasets[1].data = buyData;
+            priceChart.data.datasets[2].data = sellData;
                 
                 // Thêm annotation box hiển thị giá hiện tại bên ngoài chart, căn chỉnh với y-axis và điểm dữ liệu cuối cùng
                 if (currentPrice && currentPrice > 0 && labels.length > 0 && priceData.length > 0) {
@@ -1283,16 +1345,92 @@
                 currentPrice = data.current_price || null;
                 updateBalances(data.balances, data.initial_balances);
 
-                // Update Bollinger Bands
-                updateBollingerBands(data.bollinger_bands);
+                // Update RSI Info
+                updateRsiInfo(data.rsi_info);
+                
+                // Update RSI Chart - đồng bộ với price chart
+                // Sử dụng cùng labels từ priceHistory để đảm bảo đồng bộ trục thời gian
+                if (data.price_history && data.price_history.length > 0 && data.rsi_history && data.rsi_history.length > 0) {
+                    // Đảm bảo chart đã được khởi tạo
+                    if (!rsiChart) {
+                        initRsiChart();
+                    }
+                    
+                    // Sử dụng cùng labels từ priceHistory để đồng bộ trục thời gian
+                    const labels = data.price_history.map(p => formatTimeLabel(p.timestamp));
+                    
+                    // Tạo map từ timestamp label -> RSI value để map vào đúng vị trí
+                    // Sắp xếp theo timestamp giảm dần để lấy giá trị mới nhất cho mỗi label
+                    const validRsiPoints = data.rsi_history
+                        .filter(p => p.rsi !== null && p.rsi !== undefined && p.rsi !== 'None')
+                        .sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp)); // Mới nhất trước
+                    
+                    const rsiMap = new Map();
+                    validRsiPoints.forEach(p => {
+                        const label = formatTimeLabel(p.timestamp);
+                        // Chỉ set nếu chưa có (do đã sắp xếp, giá trị đầu tiên sẽ là mới nhất)
+                        if (!rsiMap.has(label)) {
+                            rsiMap.set(label, p.rsi);
+                        }
+                    });
+                    
+                    // Map RSI values vào đúng vị trí dựa trên labels từ priceHistory
+                    // Sử dụng array of numbers để tự động map với labels theo index (giống price chart)
+                    // Chart.js sẽ tự động xử lý null values (bỏ qua điểm đó, line sẽ bị ngắt)
+                    const rsiValues = labels.map(label => rsiMap.get(label) || null);
+                    
+                    // Cập nhật data cho chart - sử dụng array of numbers để đồng bộ với price chart
+                    rsiChart.data.labels = labels; // Cùng labels với price chart
+                    rsiChart.data.datasets[0].data = rsiValues; // Array of numbers, tự động map với labels
+                    rsiChart.data.datasets[1].data = labels.map(() => 70); // Overbought line
+                    rsiChart.data.datasets[2].data = labels.map(() => 30); // Oversold line
+                    
+                    // Cập nhật x-axis để đồng bộ với price chart
+                    if (rsiChart.options.scales && rsiChart.options.scales.x) {
+                        rsiChart.options.scales.x.ticks = {
+                            autoSkip: true,
+                            maxTicksLimit: 12, // Cùng với price chart
+                            stepSize: 1
+                        };
+                        rsiChart.options.scales.x.title = {
+                            display: true,
+                            text: 'Thời gian (5 giờ gần nhất, mỗi nhãn = 5 phút)'
+                        };
+                    }
+                    
+                    rsiChart.update('none'); // 'none' để không có animation khi auto-refresh
+                    console.log(`RSI Chart updated with ${validRsiPoints.length} RSI points, synced with ${labels.length} price points`);
+                } else {
+                    // Nếu không có price history, fallback về cách cũ
+                    if (data.rsi_history && data.rsi_history.length > 0) {
+                        const validRsiPoints = data.rsi_history.filter(p => p.rsi !== null && p.rsi !== undefined && p.rsi !== 'None');
+                        
+                        if (validRsiPoints.length > 0) {
+                            if (!rsiChart) {
+                                initRsiChart();
+                            }
+                            
+                            const labels = validRsiPoints.map(p => formatTimeLabel(p.timestamp));
+                            const rsiValues = validRsiPoints.map(p => p.rsi);
+                            
+                            rsiChart.data.labels = labels;
+                            rsiChart.data.datasets[0].data = rsiValues; // Array of numbers
+                            rsiChart.data.datasets[1].data = labels.map(() => 70); // Overbought line
+                            rsiChart.data.datasets[2].data = labels.map(() => 30); // Oversold line
+                            rsiChart.update('none');
+                            
+                            console.log(`RSI Chart updated with ${validRsiPoints.length} points (fallback mode)`);
+                        }
+                    }
+                }
 
                 // Update trades
                 updateTrades(data.trades);
                 
                 // Update chart (including current price)
                 console.log('Price history:', data.price_history?.length || 0, 'points');
-                console.log('Band history:', data.band_history?.length || 0, 'points');
-                updateChart(data.price_history, data.band_history, data.trades, data.current_price);
+                console.log('RSI history:', data.rsi_history?.length || 0, 'points');
+                updateChart(data.price_history, data.rsi_history, data.trades, data.current_price);
                 
                 // Update portfolio chart
                 updatePortfolioChart(data.balances, data.current_price);
@@ -1352,30 +1490,47 @@
             }).join('') + '</div>';
         }
 
-        function updateBollingerBands(bands) {
-            const container = document.getElementById('bollinger-info');
-            if (!bands) {
-                container.innerHTML = '<div class="loading">Chưa có dữ liệu (cần 20 nến 5 phút)</div>';
+        function updateRsiInfo(rsiInfo) {
+            const container = document.getElementById('rsi-info');
+            if (!rsiInfo) {
+                container.innerHTML = '<div class="loading">Chưa có dữ liệu (cần 15 nến 5 phút)</div>';
                 return;
+            }
+
+            const rsi = rsiInfo.current_rsi;
+            const price = rsiInfo.current_price;
+            let rsiStatus = '';
+            let rsiColor = '#667eea';
+            
+            if (rsi < 30) {
+                rsiStatus = 'Oversold (Quá bán)';
+                rsiColor = '#10b981';
+            } else if (rsi > 70) {
+                rsiStatus = 'Overbought (Quá mua)';
+                rsiColor = '#ef4444';
+            } else {
+                rsiStatus = 'Neutral (Trung tính)';
+                rsiColor = '#667eea';
             }
 
             container.innerHTML = `
                 <div style="display: flex; gap: 20px; flex-wrap: wrap;">
                     <div style="flex: 1; min-width: 150px; padding: 15px; background: #f8f9fa; border-radius: 8px;">
-                        <div style="font-size: 0.85em; color: #666; margin-bottom: 5px;">Band trên</div>
-                        <div style="font-size: 1.2em; font-weight: bold; color: #667eea;">$${bands.upper_band.toFixed(4)}</div>
-                    </div>
-                    <div style="flex: 1; min-width: 150px; padding: 15px; background: #f8f9fa; border-radius: 8px;">
-                        <div style="font-size: 0.85em; color: #666; margin-bottom: 5px;">Band giữa (SMA)</div>
-                        <div style="font-size: 1.2em; font-weight: bold; color: #667eea;">$${bands.middle_band.toFixed(4)}</div>
-                    </div>
-                    <div style="flex: 1; min-width: 150px; padding: 15px; background: #f8f9fa; border-radius: 8px;">
-                        <div style="font-size: 0.85em; color: #666; margin-bottom: 5px;">Band dưới</div>
-                        <div style="font-size: 1.2em; font-weight: bold; color: #667eea;">$${bands.lower_band.toFixed(4)}</div>
+                        <div style="font-size: 0.85em; color: #666; margin-bottom: 5px;">RSI (14)</div>
+                        <div style="font-size: 1.2em; font-weight: bold; color: ${rsiColor};">${rsi.toFixed(2)}</div>
+                        <div style="font-size: 0.8em; color: #666; margin-top: 5px;">${rsiStatus}</div>
                     </div>
                     <div style="flex: 1; min-width: 150px; padding: 15px; background: #f8f9fa; border-radius: 8px;">
                         <div style="font-size: 0.85em; color: #666; margin-bottom: 5px;">Giá hiện tại</div>
-                        <div style="font-size: 1.2em; font-weight: bold; color: #667eea;">$${bands.current_price.toFixed(4)}</div>
+                        <div style="font-size: 1.2em; font-weight: bold; color: #667eea;">$${price.toFixed(4)}</div>
+                    </div>
+                    <div style="flex: 1; min-width: 150px; padding: 15px; background: #f8f9fa; border-radius: 8px;">
+                        <div style="font-size: 0.85em; color: #666; margin-bottom: 5px;">Ngưỡng mua</div>
+                        <div style="font-size: 1.2em; font-weight: bold; color: #10b981;">&lt; 30</div>
+                    </div>
+                    <div style="flex: 1; min-width: 150px; padding: 15px; background: #f8f9fa; border-radius: 8px;">
+                        <div style="font-size: 0.85em; color: #666; margin-bottom: 5px;">Ngưỡng bán</div>
+                        <div style="font-size: 1.2em; font-weight: bold; color: #ef4444;">&gt; 70</div>
                     </div>
                 </div>
             `;
@@ -1485,10 +1640,12 @@
         function renderTrades() {
             const tbody = document.getElementById('trades-body');
             const paginationControls = document.getElementById('pagination-controls');
+            const tfoot = document.getElementById('trades-foot');
             
             if (allTrades.length === 0) {
-                tbody.innerHTML = '<tr><td colspan="12" class="loading">Chưa có giao dịch nào</td></tr>';
+                tbody.innerHTML = '<tr><td colspan="11" class="loading">Chưa có giao dịch nào</td></tr>';
                 paginationControls.innerHTML = '';
+                if (tfoot) tfoot.innerHTML = '';
                 // Cập nhật header ngay cả khi không có giao dịch
                 updateProfitHeader();
                 return;
@@ -1511,8 +1668,10 @@
                 // Xử lý các giá trị có thể undefined/null
                 const amount = trade.amount || 0;
                 const entryPrice = trade.entry_price || 0;
-                const upperBand = trade.upper_band || 0;
-                const lowerBand = trade.lower_band || 0;
+                // Lấy giá trị RSI14 từ trade record
+                const rsiValue = (trade.rsi14 !== undefined && trade.rsi14 !== null) 
+                    ? trade.rsi14.toFixed(2) 
+                    : '-';
                 const fee = trade.fee || 0;
                 const feeUsdc = trade.fee_usdc !== undefined && trade.fee_usdc !== null 
                     ? trade.fee_usdc 
@@ -1610,8 +1769,9 @@
                     </td>
                     <td>${amount.toFixed(4)} SOL</td>
                     <td>$${entryPrice.toFixed(4)}</td>
-                    <td>$${upperBand.toFixed(4)}</td>
-                    <td>$${lowerBand.toFixed(4)}</td>
+                    <td style="font-weight: ${rsiValue !== '-' ? 'bold' : 'normal'}; color: ${rsiValue !== '-' ? (parseFloat(rsiValue) < 30 ? '#10b981' : parseFloat(rsiValue) > 70 ? '#ef4444' : '#667eea') : '#666'};">
+                        ${rsiValue}
+                    </td>
                     <td>${fee.toFixed(6)} SOL</td>
                     <td>$${feeUsdc.toFixed(6)}</td>
                     <td class="${profitClass}" style="font-weight: ${profit !== null ? 'bold' : 'normal'};">
@@ -1628,6 +1788,27 @@
                 </tr>
             `;
             }).join('');
+
+            // Tổng hợp lợi nhuận (USDC) dạng số cho toàn bộ bảng (tất cả trades)
+            // (không phụ thuộc phân trang)
+            if (tfoot) {
+                const totalProfit = calculateTotalProfit();
+                const totalText = totalProfit >= 0
+                    ? `+$${totalProfit.toFixed(4)}`
+                    : `$${totalProfit.toFixed(4)}`;
+
+                tfoot.innerHTML = `
+                    <tr style="background: #f8fafc;">
+                        <td colspan="8" style="text-align: right; font-weight: 700; padding: 12px;">
+                            Tổng Lợi nhuận (USDC):
+                        </td>
+                        <td style="font-weight: 800; padding: 12px;">
+                            ${totalText}
+                        </td>
+                        <td colspan="2"></td>
+                    </tr>
+                `;
+            }
             
             // Render pagination controls
             if (totalPages <= 1) {

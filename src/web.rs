@@ -26,6 +26,7 @@ pub struct TradeRecord {
     pub fee_usdc: f64,     // phí quy đổi sang USDC
     pub transaction_signature: String,
     pub status: String, // "SUCCESS" or "FAILED"
+    pub rsi14: Option<f64>, // Giá trị RSI14 tại thời điểm giao dịch
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -52,8 +53,10 @@ pub struct ApiResponse {
     pub trades: Vec<TradeRecord>,
     pub current_price: Option<f64>,
     pub bollinger_bands: Option<BollingerBandsInfo>,
+    pub rsi_info: Option<RsiInfo>, // Thông tin RSI
     pub price_history: Vec<PricePoint>, // Lịch sử giá để vẽ biểu đồ (kèm timestamp)
     pub band_history: Vec<BandPoint>,   // Lịch sử band để vẽ biểu đồ
+    pub rsi_history: Vec<RsiPoint>,    // Lịch sử RSI để vẽ biểu đồ
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -61,6 +64,12 @@ pub struct BollingerBandsInfo {
     pub upper_band: f64,
     pub middle_band: f64,
     pub lower_band: f64,
+    pub current_price: f64,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct RsiInfo {
+    pub current_rsi: f64,
     pub current_price: f64,
 }
 
@@ -79,6 +88,13 @@ pub struct BandPoint {
     pub lower: Option<f64>,
 }
 
+// Dữ liệu RSI theo thời gian để vẽ biểu đồ
+#[derive(Clone, Serialize, Deserialize)]
+pub struct RsiPoint {
+    pub rsi: Option<f64>,
+    pub timestamp: DateTime<Utc>,
+}
+
 // Shared state cho web server
 #[derive(Clone)]
 pub struct AppState {
@@ -88,8 +104,10 @@ pub struct AppState {
     pub trades: Arc<RwLock<Vec<TradeRecord>>>,
     pub current_price: Arc<RwLock<Option<f64>>>,
     pub bollinger_bands: Arc<RwLock<Option<BollingerBandsInfo>>>,
+    pub rsi_info: Arc<RwLock<Option<RsiInfo>>>, // Thông tin RSI
     pub price_history: Arc<RwLock<Vec<PricePoint>>>, // Lịch sử giá để vẽ biểu đồ
     pub band_history: Arc<RwLock<Vec<BandPoint>>>, // Lịch sử band để vẽ biểu đồ
+    pub rsi_history: Arc<RwLock<Vec<RsiPoint>>>, // Lịch sử RSI để vẽ biểu đồ
     pub last_swap_time: Arc<RwLock<Option<std::time::Instant>>>, // Thời gian swap cuối cùng để tránh swap liên tục
 }
 
@@ -112,8 +130,10 @@ impl AppState {
             trades: Arc::new(RwLock::new(Vec::new())),
             current_price: Arc::new(RwLock::new(None)),
             bollinger_bands: Arc::new(RwLock::new(None)),
+            rsi_info: Arc::new(RwLock::new(None)),
             price_history: Arc::new(RwLock::new(Vec::new())),
             band_history: Arc::new(RwLock::new(Vec::new())),
+            rsi_history: Arc::new(RwLock::new(Vec::new())),
             last_swap_time: Arc::new(RwLock::new(None)),
         }
     }
@@ -127,8 +147,10 @@ pub async fn get_data(state: web::Data<AppState>) -> ActixResult<impl Responder>
     let trades = state.trades.read().await.clone();
     let current_price = *state.current_price.read().await;
     let bollinger_bands = state.bollinger_bands.read().await.clone();
+    let rsi_info = state.rsi_info.read().await.clone();
     let price_history = state.price_history.read().await.clone();
     let band_history = state.band_history.read().await.clone();
+    let rsi_history = state.rsi_history.read().await.clone();
 
     let response = ApiResponse {
         balances,
@@ -137,8 +159,10 @@ pub async fn get_data(state: web::Data<AppState>) -> ActixResult<impl Responder>
         trades,
         current_price,
         bollinger_bands,
+        rsi_info,
         price_history,
         band_history,
+        rsi_history,
     };
 
     Ok(HttpResponse::Ok().json(response))
@@ -160,7 +184,7 @@ pub async fn get_trades(state: web::Data<AppState>) -> ActixResult<impl Responde
 }
 
 // Force update balances endpoint
-pub async fn force_update_balances(state: web::Data<AppState>) -> ActixResult<impl Responder> {
+pub async fn force_update_balances(_state: web::Data<AppState>) -> ActixResult<impl Responder> {
     // This endpoint requires the keypair, so we'll just return a message
     // The actual update should be triggered by the bot itself
     Ok(HttpResponse::Ok().json(serde_json::json!({
@@ -201,6 +225,18 @@ pub async fn reset_all_data(state: web::Data<AppState>) -> ActixResult<impl Resp
         *bands = None;
     }
     
+    // Reset RSI info
+    {
+        let mut rsi_info = state.rsi_info.write().await;
+        *rsi_info = None;
+    }
+    
+    // Reset RSI history
+    {
+        let mut rsi_history = state.rsi_history.write().await;
+        rsi_history.clear();
+    }
+    
     // Reset current price
     {
         let mut current_price = state.current_price.write().await;
@@ -219,8 +255,10 @@ pub async fn reset_all_data(state: web::Data<AppState>) -> ActixResult<impl Resp
             "Trades (giao dịch)",
             "Price history (lịch sử giá)",
             "Band history (lịch sử Bollinger Bands)",
+            "RSI history (lịch sử RSI)",
             "Initial balances (số dư ban đầu)",
             "Bollinger Bands info",
+            "RSI info",
             "Current price",
             "Last swap time"
         ],

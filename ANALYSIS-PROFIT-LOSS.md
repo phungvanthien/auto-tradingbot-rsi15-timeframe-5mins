@@ -82,3 +82,5 @@ Bot đang hoạt động đúng logic (mua thấp, bán cao) nhưng bị thiệt
 
 **Khuyến nghị**: Cần điều chỉnh các thông số để giảm số lượng giao dịch và cải thiện timing của các giao dịch.
 
+
+

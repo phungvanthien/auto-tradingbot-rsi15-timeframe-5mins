@@ -22,7 +22,7 @@ use std::{fs::File, time::Duration, sync::Arc, path::Path};
 use std::io::{Write, BufWriter};
 use tokio::sync::Mutex;
 use chrono::{Utc, DateTime};
-use web::{AppState, TokenBalance, TradeRecord, BollingerBandsInfo, BandPoint, PricePoint, ApiConnectionStatus};
+use web::{AppState, TokenBalance, TradeRecord, BollingerBandsInfo, BandPoint, PricePoint, RsiInfo, RsiPoint, ApiConnectionStatus};
 
 #[cfg(unix)]
 use tokio::signal::unix::{signal, SignalKind};
@@ -176,7 +176,7 @@ async fn async_main() -> Result<(), Box<dyn std::error::Error>> {
                     ).await {
                         Ok(swap_result) => {
                             // Log to CSV
-                            if let Err(e) = log_transaction_to_csv(swap_start, &swap_result, &input_mint, &output_mint, ui_amount) {
+                            if let Err(e) = log_transaction_to_csv(swap_start, &swap_result, &input_mint, &output_mint, ui_amount, None) {
                                 eprintln!("⚠️  Failed to log transaction to CSV: {}", e);
                             }
                             println!("Swap successful: {}", swap_result.txid);
@@ -193,7 +193,7 @@ async fn async_main() -> Result<(), Box<dyn std::error::Error>> {
                                 error_message: Some(e.to_string()),
                                 latency_ms: 0,
                             };
-                            if let Err(log_err) = log_transaction_to_csv(swap_start, &failed_result, &input_mint, &output_mint, ui_amount) {
+                            if let Err(log_err) = log_transaction_to_csv(swap_start, &failed_result, &input_mint, &output_mint, ui_amount, None) {
                                 eprintln!("⚠️  Failed to log transaction to CSV: {}", log_err);
                             }
                             eprintln!("Swap error: {}", e);
@@ -216,9 +216,87 @@ async fn async_main() -> Result<(), Box<dyn std::error::Error>> {
         println!("✅ DCA jobs setup complete");
     }
 
-    // Xử lý Conditional jobs (Bollinger Bands)
+    // Xử lý Conditional jobs (Bollinger Bands và RSI)
     for conditional_job in conditional_jobs {
-        if conditional_job.job_type == "bollinger_bands" {
+        if conditional_job.job_type == "rsi" {
+            println!("Setting up RSI job: {} -> {}",
+                conditional_job.input_mint, conditional_job.output_mint);
+            
+            let rpc_client = RpcClient::new_with_commitment(
+                "https://ssc-dao.genesysgo.net/".into(),
+                CommitmentConfig::confirmed(),
+            );
+
+            // Khởi tạo token accounts
+            if let Err(e) = maybe_init_token_account(
+                &rpc_client,
+                &keypair,
+                Pubkey::try_from(conditional_job.output_mint.as_str())?,
+            ).await {
+                eprintln!("⚠️  Warning: Failed to init output token account: {}", e);
+            }
+            
+            if let Err(e) = maybe_init_token_account(
+                &rpc_client,
+                &keypair,
+                Pubkey::try_from(conditional_job.input_mint.as_str())?,
+            ).await {
+                eprintln!("⚠️  Warning: Failed to init input token account: {}", e);
+            }
+
+            // Tạo price history cho RSI job
+            let rsi_period = conditional_job.period.max(14); // Mặc định 14
+            let timeframe_minutes = conditional_job.check_interval_seconds / 60;
+            let price_history = Arc::new(Mutex::new(PriceHistory::new_with_timeframe(rsi_period + 10, timeframe_minutes)));
+
+            let kp_buf = keypair_buf.clone();
+            let job_clone = conditional_job.clone();
+            let price_history_clone = price_history.clone();
+            let app_state_clone = app_state.clone();
+
+            // Tạo task kiểm tra định kỳ
+            let body = move || {
+                let kp_buf_inner = kp_buf.clone();
+                let kp = Keypair::from_bytes(&kp_buf_inner).unwrap();
+                let job = job_clone.clone();
+                let price_history = price_history_clone.clone();
+                let app_state = app_state_clone.clone();
+                
+                async move {
+                    let _ = handle_rsi_job(
+                        job, 
+                        kp, 
+                        price_history, 
+                        app_state
+                    ).await;
+                }
+            };
+
+            // Tạo cron string từ check_interval_seconds
+            let interval_seconds = conditional_job.check_interval_seconds;
+            let cron_str = if interval_seconds >= 60 {
+                let minutes = interval_seconds / 60;
+                if minutes == 1 {
+                    "0 * * * * *".to_string()
+                } else {
+                    format!("0 */{} * * * *", minutes)
+                }
+            } else {
+                format!("*/{} * * * * *", interval_seconds)
+            };
+
+            println!("Building RSI task {} with {}-minute candle interval (every {} seconds)", 
+                     i + 1, interval_seconds / 60, interval_seconds);
+            println!("   📅 Cron string: {}", cron_str);
+
+            let task = TaskBuilder::default()
+                .set_task_id(i.try_into().unwrap())
+                .set_frequency_repeated_by_cron_str(&cron_str)
+                .spawn_async_routine(body)?;
+
+            delay_timer.add_task(task)?;
+            i = i + 1;
+        } else if conditional_job.job_type == "bollinger_bands" {
             println!("Setting up Bollinger Bands job: {} -> {}",
                 conditional_job.input_mint, conditional_job.output_mint);
             
@@ -499,6 +577,7 @@ fn log_transaction_to_csv(
     input_mint: &Pubkey,
     output_mint: &Pubkey,
     amount_in: f64,
+    rsi14: Option<f64>, // Giá trị RSI14 tại thời điểm giao dịch
 ) -> Result<()> {
     // Create logging directory if it doesn't exist
     let log_dir = Path::new("logging");
@@ -519,7 +598,7 @@ fn log_transaction_to_csv(
     
     // Write header if file is new
     if !file_exists {
-        writeln!(writer, "time,txid,pair,side,amount-in,amount-out,price,expected-out,provider,latency-ms,status")?;
+        writeln!(writer, "time,txid,pair,side,amount-in,amount-out,price,expected-out,provider,latency-ms,status,rsi14")?;
     }
     
     // Calculate price (quote-amount / base-amount)
@@ -554,6 +633,9 @@ fn log_transaction_to_csv(
         swap_result.status_code.to_string()
     };
     
+    // Format RSI14
+    let rsi14_str = rsi14.map(|v| v.to_string()).unwrap_or_else(|| "N/A".to_string());
+    
     // Escape CSV fields (handle commas and quotes)
     let escape_csv = |s: &str| {
         if s.contains(',') || s.contains('"') || s.contains('\n') {
@@ -566,7 +648,7 @@ fn log_transaction_to_csv(
     // Write CSV row
     writeln!(
         writer,
-        "{},{},{},{},{},{},{},{},{},{},{}",
+        "{},{},{},{},{},{},{},{},{},{},{},{}",
         escape_csv(&time.format("%Y-%m-%d %H:%M:%S UTC").to_string()),
         escape_csv(&swap_result.txid),
         escape_csv(&get_trading_pair(input_mint, output_mint)),
@@ -578,6 +660,7 @@ fn log_transaction_to_csv(
         escape_csv(&swap_result.provider),
         swap_result.latency_ms,
         escape_csv(&status),
+        rsi14_str,
     )?;
     
     writer.flush()?;
@@ -591,18 +674,25 @@ struct InitialBands {
     lower_band: f64,
 }
 
+fn default_std_dev() -> f64 {
+    2.0
+}
+
 #[derive(Deserialize, Clone, serde::Serialize)]
 struct ConditionalJob {
     #[serde(rename = "type")]
-    job_type: String, // "bollinger_bands"
+    job_type: String, // "bollinger_bands" hoặc "rsi"
     input_mint: String,
     output_mint: String,
     base_mint: String, // Token để tính giá (ví dụ: USDC)
     quote_mint: String, // Token để so sánh (ví dụ: SOL)
-    buy_amount: f64, // Số lượng SOL mua
-    sell_amount: f64, // Số lượng SOL bán
-    period: usize, // Số kỳ cho Bollinger Bands (mặc định 20)
-    std_dev: f64, // Độ lệch chuẩn (mặc định 2.0)
+    buy_amount: f64, // Số lượng SOL mua (mặc định)
+    buy_amount_divergence: Option<f64>, // Số lượng SOL mua khi phân kỳ đáy (mặc định 0.2)
+    sell_amount: f64, // Số lượng SOL bán (mặc định)
+    sell_amount_divergence: Option<f64>, // Số lượng SOL bán khi phân kỳ đỉnh (mặc định 0.2)
+    period: usize, // Số kỳ cho Bollinger Bands (mặc định 20) hoặc RSI (mặc định 14)
+    #[serde(default = "default_std_dev")]
+    std_dev: f64, // Độ lệch chuẩn (mặc định 2.0) - chỉ dùng cho Bollinger Bands
     check_interval_seconds: u64, // Khoảng thời gian kiểm tra (giây)
     #[serde(default)]
     initial_bands: Option<InitialBands>, // Giá trị Bollinger Bands ban đầu (tùy chọn)
@@ -735,6 +825,221 @@ impl PriceHistory {
         let lower_band = sma - (std_dev * std);
 
         Some((upper_band, sma, lower_band))
+    }
+
+    // Tính RSI (Relative Strength Index)
+    // period: số kỳ (thường là 14)
+    fn calculate_rsi(&self, period: usize) -> Option<f64> {
+        if self.prices.len() < period + 1 {
+            return None;
+        }
+
+        // Lấy đủ số điểm để tính RSI (cần period + 1 để có period thay đổi giá)
+        let start_idx = self.prices.len().saturating_sub(period + 1);
+        let slice = &self.prices[start_idx..];
+
+        // Tính thay đổi giá (gains và losses)
+        let mut gains = Vec::new();
+        let mut losses = Vec::new();
+
+        for i in 1..slice.len() {
+            let change = slice[i].price - slice[i - 1].price;
+            if change > 0.0 {
+                gains.push(change);
+                losses.push(0.0);
+            } else {
+                gains.push(0.0);
+                losses.push(-change);
+            }
+        }
+
+        // Tính Average Gain và Average Loss (sử dụng Wilder's smoothing)
+        // Lần đầu: trung bình đơn giản
+        let avg_gain = gains.iter().sum::<f64>() / period as f64;
+        let avg_loss = losses.iter().sum::<f64>() / period as f64;
+
+        // Tính RS (Relative Strength) và RSI
+        if avg_loss == 0.0 {
+            return Some(100.0);
+        }
+
+        let rs = avg_gain / avg_loss;
+        let rsi = 100.0 - (100.0 / (1.0 + rs));
+
+        Some(rsi)
+    }
+
+    // Lấy lịch sử RSI (trả về Vec<(price, rsi, timestamp)>)
+    fn get_rsi_history(&self, period: usize, lookback: usize) -> Vec<(f64, f64, DateTime<Utc>)> {
+        let mut result = Vec::new();
+        
+        // Cần ít nhất period + 1 điểm để tính RSI
+        if self.prices.len() < period + 1 {
+            return result;
+        }
+
+        // Tính RSI cho từng điểm từ lookback điểm gần nhất
+        let start = self.prices.len().saturating_sub(lookback.min(self.prices.len()));
+        
+        for i in start..self.prices.len() {
+            if i < period {
+                continue;
+            }
+            
+            // Tính RSI cho đoạn từ i - period đến i
+            let slice = &self.prices[(i - period)..=i];
+            let mut gains = Vec::new();
+            let mut losses = Vec::new();
+
+            for j in 1..slice.len() {
+                let change = slice[j].price - slice[j - 1].price;
+                if change > 0.0 {
+                    gains.push(change);
+                    losses.push(0.0);
+                } else {
+                    gains.push(0.0);
+                    losses.push(-change);
+                }
+            }
+
+            let avg_gain = gains.iter().sum::<f64>() / period as f64;
+            let avg_loss = losses.iter().sum::<f64>() / period as f64;
+
+            let rsi = if avg_loss == 0.0 {
+                100.0
+            } else {
+                let rs = avg_gain / avg_loss;
+                100.0 - (100.0 / (1.0 + rs))
+            };
+
+            result.push((slice.last().unwrap().price, rsi, slice.last().unwrap().timestamp));
+        }
+
+        result
+    }
+}
+
+// Phát hiện cực tiểu RSI (< 30 và đang tăng từ đáy)
+// Trả về true nếu RSI < 30 và RSI hiện tại > RSI trước đó (đang tăng)
+fn detect_rsi_oversold_bounce(rsi_history: &[(f64, f64, DateTime<Utc>)]) -> bool {
+    if rsi_history.len() < 2 {
+        return false;
+    }
+
+    let current_rsi = rsi_history.last().unwrap().1;
+    let prev_rsi = rsi_history[rsi_history.len() - 2].1;
+
+    // RSI < 30 và đang tăng (tạo cực tiểu)
+    current_rsi < 30.0 && current_rsi > prev_rsi
+}
+
+// Phát hiện phân kỳ đáy (bullish divergence)
+// Phân kỳ đáy: Tại điểm phân kỳ, RSI > RSI cực tiểu trước đó, nhưng giá < giá tại điểm RSI cực tiểu
+// Chỉ tìm RSI cực tiểu trong 30 phiên gần nhất
+// Trả về Option<(bool, f64)>: (có phân kỳ, RSI tại điểm phân kỳ)
+fn detect_bullish_divergence(price_rsi_history: &[(f64, f64, DateTime<Utc>)]) -> Option<(bool, f64)> {
+    if price_rsi_history.len() < 6 {
+        return None;
+    }
+
+    // Giới hạn tìm kiếm trong 30 phiên gần nhất
+    const LOOKBACK_PERIOD: usize = 30;
+    let start_index = if price_rsi_history.len() > LOOKBACK_PERIOD {
+        price_rsi_history.len() - LOOKBACK_PERIOD
+    } else {
+        0
+    };
+    
+    // Bước 1: Tìm điểm cực tiểu của RSI trong 30 phiên gần nhất (RSI thấp nhất)
+    let mut rsi_min_index = start_index;
+    let mut rsi_min_value = price_rsi_history[start_index].1;
+    let mut rsi_min_price = price_rsi_history[start_index].0;
+    
+    for i in start_index..price_rsi_history.len() {
+        if price_rsi_history[i].1 < rsi_min_value {
+            rsi_min_value = price_rsi_history[i].1;
+            rsi_min_index = i;
+            rsi_min_price = price_rsi_history[i].0;
+        }
+    }
+    
+    // Bước 2: Tìm điểm phân kỳ sau điểm cực tiểu RSI
+    // Điểm phân kỳ: giá < giá tại điểm cực tiểu RSI, nhưng RSI > RSI cực tiểu
+    let mut divergence_found = false;
+    let mut divergence_rsi = rsi_min_value;
+    
+    // Tìm từ điểm cực tiểu RSI trở đi (chỉ trong 30 phiên gần nhất)
+    for i in (rsi_min_index + 1)..price_rsi_history.len() {
+        let current_price = price_rsi_history[i].0;
+        let current_rsi = price_rsi_history[i].1;
+        
+        // Điều kiện phân kỳ: giá thấp hơn giá tại điểm cực tiểu RSI, nhưng RSI cao hơn RSI cực tiểu
+        if current_price < rsi_min_price && current_rsi > rsi_min_value {
+            divergence_found = true;
+            divergence_rsi = current_rsi;
+            break; // Lấy điểm phân kỳ đầu tiên tìm thấy
+        }
+    }
+    
+    if divergence_found {
+        Some((true, divergence_rsi))
+    } else {
+        None
+    }
+}
+
+// Phát hiện phân kỳ đỉnh (bearish divergence)
+// Phân kỳ đỉnh: Tại điểm phân kỳ, RSI < RSI cực đại trước đó, nhưng giá > giá tại điểm RSI cực đại
+// Chỉ tìm RSI cực đại trong 30 phiên gần nhất
+// Trả về Option<(bool, f64)>: (có phân kỳ, RSI tại điểm phân kỳ)
+fn detect_bearish_divergence(price_rsi_history: &[(f64, f64, DateTime<Utc>)]) -> Option<(bool, f64)> {
+    if price_rsi_history.len() < 6 {
+        return None;
+    }
+
+    // Giới hạn tìm kiếm trong 30 phiên gần nhất
+    const LOOKBACK_PERIOD: usize = 30;
+    let start_index = if price_rsi_history.len() > LOOKBACK_PERIOD {
+        price_rsi_history.len() - LOOKBACK_PERIOD
+    } else {
+        0
+    };
+    
+    // Bước 1: Tìm điểm cực đại của RSI trong 30 phiên gần nhất (RSI cao nhất)
+    let mut rsi_max_index = start_index;
+    let mut rsi_max_value = price_rsi_history[start_index].1;
+    let mut rsi_max_price = price_rsi_history[start_index].0;
+    
+    for i in start_index..price_rsi_history.len() {
+        if price_rsi_history[i].1 > rsi_max_value {
+            rsi_max_value = price_rsi_history[i].1;
+            rsi_max_index = i;
+            rsi_max_price = price_rsi_history[i].0;
+        }
+    }
+    
+    // Bước 2: Tìm điểm phân kỳ sau điểm cực đại RSI
+    // Điểm phân kỳ: giá > giá tại điểm cực đại RSI, nhưng RSI < RSI cực đại
+    let mut divergence_found = false;
+    let mut divergence_rsi = rsi_max_value;
+    
+    // Tìm từ điểm cực đại RSI trở đi (chỉ trong 30 phiên gần nhất)
+    for i in (rsi_max_index + 1)..price_rsi_history.len() {
+        let current_price = price_rsi_history[i].0;
+        let current_rsi = price_rsi_history[i].1;
+        
+        // Điều kiện phân kỳ: giá cao hơn giá tại điểm cực đại RSI, nhưng RSI thấp hơn RSI cực đại
+        if current_price > rsi_max_price && current_rsi < rsi_max_value {
+            divergence_found = true;
+            divergence_rsi = current_rsi;
+            break; // Lấy điểm phân kỳ đầu tiên tìm thấy
+        }
+    }
+    
+    if divergence_found {
+        Some((true, divergence_rsi))
+    } else {
+        None
     }
 }
 
@@ -1131,6 +1436,7 @@ async fn handle_bollinger_bands_job(
             lower_band,
             app_state.clone(),
             keypair_bytes, // Thêm keypair bytes
+            None, // Không có RSI cho Bollinger Bands
         ).await;
         
         match result {
@@ -1236,6 +1542,7 @@ async fn handle_bollinger_bands_job(
             lower_band,
             app_state.clone(),
             keypair_bytes, // Thêm keypair bytes
+            None, // Không có RSI cho Bollinger Bands
         ).await;
         
         match result {
@@ -1259,6 +1566,376 @@ async fn handle_bollinger_bands_job(
     Ok(())
 }
 
+// Hàm xử lý conditional job với RSI
+async fn handle_rsi_job(
+    job: ConditionalJob,
+    keypair: Keypair,
+    price_history: Arc<Mutex<PriceHistory>>,
+    app_state: AppState,
+) -> Result<()> {
+    let base_mint = Pubkey::try_from(job.base_mint.as_str())?;
+    let quote_mint = Pubkey::try_from(job.quote_mint.as_str())?;
+    let input_mint = Pubkey::try_from(job.input_mint.as_str())?;
+    let output_mint = Pubkey::try_from(job.output_mint.as_str())?;
+    
+    // Lấy giá hiện tại
+    let current_price = match get_current_price(base_mint, quote_mint).await {
+        Ok(price) => price,
+        Err(e) => {
+            eprintln!("❌ Không thể lấy giá: {}", e);
+            {
+                let mut status = app_state.bot_status.write().await;
+                status.last_update = Utc::now();
+            }
+            return Ok(());
+        }
+    };
+    
+    println!("Current price {}: {} {}", 
+        format!("{}/{}", job.base_mint, job.quote_mint),
+        current_price,
+        job.quote_mint
+    );
+
+    // Cập nhật giá hiện tại vào state
+    {
+        *app_state.current_price.write().await = Some(current_price);
+    }
+
+    // RSI period (mặc định 14)
+    let rsi_period = job.period.max(14);
+    
+    // Thêm giá vào lịch sử
+    let (current_rsi_opt, prices_snapshot, rsi_history_data) = {
+        let mut history = price_history.lock().await;
+        let now = Utc::now();
+        history.add_price(current_price, now);
+        let count = history.prices.len();
+        
+        if count > 0 {
+            println!("📊 Price history: {} prices collected", count);
+        }
+        
+        // Snapshot giá để lưu
+        let prices_snapshot: Vec<PricePoint> = if history.prices.len() > 60 {
+            history.prices.iter().skip(history.prices.len() - 60).cloned().collect()
+        } else {
+            history.prices.clone()
+        };
+        
+        // Tính RSI hiện tại
+        let current_rsi_opt = history.calculate_rsi(rsi_period);
+        
+        // Lấy lịch sử RSI để phát hiện phân kỳ (lấy 30 điểm gần nhất)
+        let rsi_history_data = history.get_rsi_history(rsi_period, 30);
+        
+        (current_rsi_opt, prices_snapshot, rsi_history_data)
+    };
+
+    // Nếu chưa đủ dữ liệu để tính RSI
+    let current_rsi = match current_rsi_opt {
+        Some(rsi) => rsi,
+        None => {
+            println!("⏳ Chưa đủ dữ liệu để tính RSI (cần {} giá, hiện có {})", 
+                     rsi_period + 1, prices_snapshot.len());
+            
+            // Lưu history để vẽ (RSI rỗng) - chỉ lưu price history, không lưu RSI None
+            *app_state.price_history.write().await = prices_snapshot.clone();
+            
+            // Không push RSI None vào history, chỉ cập nhật khi có giá trị thực
+            {
+                let mut status = app_state.bot_status.write().await;
+                status.last_update = Utc::now();
+            }
+            return Ok(());
+        }
+    };
+
+    println!("RSI {}: {:.2}, Current Price: {:.4}",
+        rsi_period, current_rsi, current_price);
+
+    // Cập nhật RSI info vào state
+    {
+        let mut rsi_info = app_state.rsi_info.write().await;
+        *rsi_info = Some(RsiInfo {
+            current_rsi,
+            current_price,
+        });
+    }
+    
+    // Cập nhật price_history và rsi_history để vẽ biểu đồ
+    {
+        *app_state.price_history.write().await = prices_snapshot.clone();
+
+        let mut rsi_history = app_state.rsi_history.write().await;
+        rsi_history.push(RsiPoint { 
+            rsi: Some(current_rsi), 
+            timestamp: Utc::now() 
+        });
+        if rsi_history.len() > 60 {
+            rsi_history.remove(0);
+        }
+    }
+
+    // Cập nhật last_update
+    {
+        let mut status = app_state.bot_status.write().await;
+        status.last_update = Utc::now();
+    }
+
+    // Kiểm tra cooldown (tối thiểu 5 phút = 300 giây)
+    const MIN_SWAP_INTERVAL_SECS: u64 = 300;
+    {
+        let last_swap = app_state.last_swap_time.read().await;
+        if let Some(last_time) = *last_swap {
+            let elapsed = last_time.elapsed().as_secs();
+            if elapsed < MIN_SWAP_INTERVAL_SECS {
+                println!("⏳ Cooldown: Chờ {} giây nữa trước khi swap tiếp (đã qua {} giây)", 
+                         MIN_SWAP_INTERVAL_SECS - elapsed, elapsed);
+                return Ok(());
+            }
+        }
+    }
+    
+    // =========================
+    // RSI RULES (5 phút)
+    // - BUY: Chỉ mua khi RSI14 < 30 VÀ RSI14 đạt giá trị nhỏ nhất trong 30 phiên gần nhất.
+    //        Khối lượng cố định: 0.2 SOL.
+    // - SELL: Chỉ bán khi RSI14 > 70 VÀ RSI14 đạt giá trị cao nhất trong 30 phiên gần nhất.
+    //         Khối lượng cố định: 0.2 SOL.
+    // =========================
+
+    // Use the RSI history we already compute (lookback = 30 in PriceHistory::get_rsi_history call)
+    // Ensure we have enough points to evaluate 30-window rules.
+    if rsi_history_data.len() < 6 {
+        println!("⏸️  Chưa đủ dữ liệu RSI để kiểm tra tín hiệu (cần >= 6 điểm, hiện có {})", rsi_history_data.len());
+        return Ok(());
+    }
+
+    // Find RSI min/max within last 30 points (or fewer if not enough)
+    let lookback_slice = if rsi_history_data.len() > 30 {
+        &rsi_history_data[rsi_history_data.len() - 30..]
+    } else {
+        &rsi_history_data[..]
+    };
+
+    let mut rsi_min = lookback_slice[0].1;
+    let mut rsi_min_price = lookback_slice[0].0;
+    let mut rsi_min_ts = lookback_slice[0].2;
+
+    let mut rsi_max = lookback_slice[0].1;
+    let mut rsi_max_price = lookback_slice[0].0;
+    let mut rsi_max_ts = lookback_slice[0].2;
+
+    for (p, r, ts) in lookback_slice.iter().cloned() {
+        if r < rsi_min {
+            rsi_min = r;
+            rsi_min_price = p;
+            rsi_min_ts = ts;
+        }
+        if r > rsi_max {
+            rsi_max = r;
+            rsi_max_price = p;
+            rsi_max_ts = ts;
+        }
+    }
+
+    // Floating comparisons: allow tiny epsilon
+    const EPS: f64 = 1e-9;
+
+    // BUY condition: RSI14 < 30 VÀ RSI14 đạt giá trị nhỏ nhất trong 30 phiên gần nhất
+    let is_rsi_min = current_rsi <= rsi_min + EPS;
+    let is_rsi_under_30 = current_rsi < 30.0;
+    let is_buy = is_rsi_min && is_rsi_under_30;
+
+    // SELL condition: RSI14 > 70 VÀ RSI14 đạt giá trị cao nhất trong 30 phiên gần nhất
+    let is_rsi_max = current_rsi >= rsi_max - EPS;
+    let is_rsi_over_70 = current_rsi > 70.0;
+    let is_sell = is_rsi_max && is_rsi_over_70;
+
+    // Tất cả lệnh mua và bán đều cố định 0.2 SOL
+    const FIXED_TRADE_AMOUNT: f64 = 0.2; // 0.2 SOL cho tất cả lệnh
+    let buy_amount: f64 = FIXED_TRADE_AMOUNT;
+    let sell_amount: f64 = FIXED_TRADE_AMOUNT;
+
+    // Debug: Log tất cả điều kiện để kiểm tra
+    println!("🔍 DEBUG ĐIỀU KIỆN MUA:");
+    println!("   RSI hiện tại: {:.2}", current_rsi);
+    println!("   RSI min (30 phiên): {:.2} @ {} (giá: {:.4})", rsi_min, rsi_min_ts.format("%H:%M:%S"), rsi_min_price);
+    println!("   Giá hiện tại: {:.4}", current_price);
+    println!("   BUY - RSI là min: {}, RSI < 30: {} → Kết quả: {}",
+             is_rsi_min, is_rsi_under_30, is_buy);
+    
+    println!("🔍 DEBUG ĐIỀU KIỆN BÁN:");
+    println!("   RSI hiện tại: {:.2}", current_rsi);
+    println!("   RSI max (30 phiên): {:.2} @ {} (giá: {:.4})", rsi_max, rsi_max_ts.format("%H:%M:%S"), rsi_max_price);
+    println!("   Giá hiện tại: {:.4}", current_price);
+    println!("   SELL - RSI là max: {}, RSI > 70: {} → Kết quả: {}",
+             is_rsi_max, is_rsi_over_70, is_sell);
+    
+    // Debug log khi điều kiện gần đạt nhưng thiếu
+    if is_rsi_min && !is_rsi_under_30 {
+        println!("⚠️  DEBUG BUY: RSI là min nhưng RSI >= 30 (RSI={:.2} >= 30) - BỎ QUA",
+                 current_rsi);
+    }
+    if is_rsi_max && !is_rsi_over_70 {
+        println!("⚠️  DEBUG SELL: RSI là max nhưng RSI <= 70 (RSI={:.2} <= 70) - BỎ QUA",
+                 current_rsi);
+    }
+    
+    // Execute decisions (BUY has priority over SELL if both happen, but with RSI rules this is unlikely)
+    if is_buy {
+        println!(
+            "🚀 TÍN HIỆU MUA: RSI14 < 30 VÀ là nhỏ nhất trong 30 phiên (RSI={:.2}, min30={:.2} @{}), amount=0.2 SOL",
+            current_rsi,
+            rsi_min,
+            rsi_min_ts.format("%H:%M:%S")
+        );
+
+        let sol_amount = buy_amount;
+        let usdc_needed = sol_amount * current_price;
+        // Thêm buffer 1% để đảm bảo đủ cho slippage và phí
+        let usdc_needed_with_buffer = usdc_needed * 1.01;
+
+        println!("   → Mua {} SOL từ USDC (cần {} USDC, với buffer: {} USDC)", 
+                 sol_amount, usdc_needed, usdc_needed_with_buffer);
+        
+        // Kiểm tra số dư USDC trước khi thực hiện lệnh mua
+        let rpc_client = RpcClient::new_with_commitment(
+            "https://api.mainnet-beta.solana.com".into(),
+            CommitmentConfig::confirmed(),
+        );
+        let usdc_mint = Pubkey::try_from(job.input_mint.as_str())?;
+        let usdc_address = get_associated_token_address(&keypair.pubkey(), &usdc_mint);
+        let usdc_balance = match rpc_client.get_token_account(&usdc_address).await {
+            Ok(Some(acc)) => acc.token_amount.ui_amount.unwrap_or(0.0),
+            Ok(None) => {
+                println!("   ⚠️  Token account USDC chưa được khởi tạo, đang khởi tạo...");
+                if let Err(e) = maybe_init_token_account(&rpc_client, &keypair, usdc_mint).await {
+                    eprintln!("   ❌ Không thể khởi tạo token account: {}", e);
+                    return Ok(());
+                }
+                match rpc_client.get_token_account(&usdc_address).await {
+                    Ok(Some(acc)) => acc.token_amount.ui_amount.unwrap_or(0.0),
+                    _ => 0.0,
+                }
+            }
+            Err(e) => {
+                eprintln!("   ❌ Lỗi khi kiểm tra số dư USDC: {}", e);
+                return Ok(());
+            }
+        };
+        
+        println!("   📊 Số dư USDC hiện tại: {:.4} USDC", usdc_balance);
+        
+        if usdc_balance < usdc_needed_with_buffer {
+            eprintln!("   ❌ KHÔNG ĐỦ SỐ DƯ USDC!");
+            eprintln!("      Cần: {:.4} USDC (bao gồm buffer 1%)", usdc_needed_with_buffer);
+            eprintln!("      Có: {:.4} USDC", usdc_balance);
+            eprintln!("      Thiếu: {:.4} USDC", usdc_needed_with_buffer - usdc_balance);
+            eprintln!("   → Bỏ qua lệnh mua này");
+            return Ok(());
+        }
+        
+        println!("   ✅ Số dư USDC đủ để thực hiện lệnh mua");
+        
+        let keypair_bytes = keypair.to_bytes().to_vec();
+        let result = swap_with_record(
+            input_mint,
+            output_mint,
+            usdc_needed,
+            1.5,
+            keypair,
+            "BUY".to_string(),
+            current_price,
+            0.0, // upper_band (không dùng cho RSI)
+            0.0, // lower_band (không dùng cho RSI)
+            app_state.clone(),
+            keypair_bytes,
+            Some(current_rsi), // RSI14 tại thời điểm vào lệnh (nến hiện tại)
+        ).await;
+        
+        match result {
+            Ok(sig) => {
+                println!("   ✅ Mua thành công! Transaction: {}", sig);
+                *app_state.last_swap_time.write().await = Some(std::time::Instant::now());
+            }
+            Err(e) => {
+                eprintln!("   ❌ Lỗi khi mua: {}", e);
+            }
+        }
+    } else if is_sell {
+        println!(
+            "📉 TÍN HIỆU BÁN: RSI14 > 70 VÀ là cao nhất trong 30 phiên (RSI={:.2}, max30={:.2} @{}), amount=0.2 SOL",
+            current_rsi,
+            rsi_max,
+            rsi_max_ts.format("%H:%M:%S")
+        );
+
+        let sol_amount = sell_amount;
+        // Cần SOL để bán + phí giao dịch (ước tính 0.001 SOL cho phí)
+        let min_sol_needed = sol_amount + 0.001;
+        
+        println!("   → Bán {} SOL để lấy USDC (cần tối thiểu {} SOL bao gồm phí)", sol_amount, min_sol_needed);
+        
+        // Kiểm tra số dư SOL trước khi thực hiện lệnh bán
+        let rpc_client = RpcClient::new_with_commitment(
+            "https://api.mainnet-beta.solana.com".into(),
+            CommitmentConfig::confirmed(),
+        );
+        let sol_balance = match rpc_client.get_balance(&keypair.pubkey()).await {
+            Ok(balance) => amount_to_ui_amount(balance, native_mint::DECIMALS),
+            Err(e) => {
+                eprintln!("   ❌ Lỗi khi kiểm tra số dư SOL: {}", e);
+                return Ok(());
+            }
+        };
+        
+        println!("   📊 Số dư SOL hiện tại: {:.6} SOL", sol_balance);
+        
+        if sol_balance < min_sol_needed {
+            eprintln!("   ❌ KHÔNG ĐỦ SỐ DƯ SOL!");
+            eprintln!("      Cần: {:.6} SOL (bao gồm phí giao dịch ~0.001 SOL)", min_sol_needed);
+            eprintln!("      Có: {:.6} SOL", sol_balance);
+            eprintln!("      Thiếu: {:.6} SOL", min_sol_needed - sol_balance);
+            eprintln!("   → Bỏ qua lệnh bán này");
+            return Ok(());
+        }
+        
+        println!("   ✅ Số dư SOL đủ để thực hiện lệnh bán");
+        
+        let keypair_bytes = keypair.to_bytes().to_vec();
+        let result = swap_with_record(
+            output_mint,
+            input_mint,
+            sol_amount,
+            1.5,
+            keypair,
+            "SELL".to_string(),
+            current_price,
+            0.0,
+            0.0,
+            app_state.clone(),
+            keypair_bytes,
+            Some(current_rsi), // RSI14 tại thời điểm vào lệnh (nến hiện tại)
+        ).await;
+        
+        match result {
+            Ok(sig) => {
+                println!("   ✅ Bán thành công! Transaction: {}", sig);
+                *app_state.last_swap_time.write().await = Some(std::time::Instant::now());
+            }
+            Err(e) => {
+                eprintln!("   ❌ Lỗi khi bán: {}", e);
+            }
+        }
+    } else {
+        println!("⏸️  Không có tín hiệu giao dịch. RSI: {:.2}", current_rsi);
+    }
+
+    Ok(())
+}
+
 // Hàm swap với ghi lại giao dịch
 async fn swap_with_record(
     input_mint: Pubkey,
@@ -1272,10 +1949,11 @@ async fn swap_with_record(
     lower_band: f64,
     app_state: AppState,
     keypair_bytes: Vec<u8>, // Thêm keypair bytes để cập nhật số dư sau swap
+    rsi14: Option<f64>, // Giá trị RSI14 tại thời điểm giao dịch
 ) -> Result<String> {
     let start_time = Utc::now();
-    let mut transaction_signature = String::new();
-    let mut fee = 0.0;
+    let transaction_signature;
+    let fee;
     
     // Thực hiện swap
     let result = swap(
@@ -1289,7 +1967,7 @@ async fn swap_with_record(
     // Log to CSV
     match &result {
         Ok(swap_result) => {
-            if let Err(e) = log_transaction_to_csv(start_time, swap_result, &input_mint, &output_mint, ui_amount) {
+            if let Err(e) = log_transaction_to_csv(start_time, swap_result, &input_mint, &output_mint, ui_amount, rsi14) {
                 eprintln!("⚠️  Failed to log transaction to CSV: {}", e);
             }
             transaction_signature = swap_result.txid.clone();
@@ -1306,7 +1984,7 @@ async fn swap_with_record(
                 error_message: Some(e.to_string()),
                 latency_ms: 0,
             };
-            if let Err(log_err) = log_transaction_to_csv(start_time, &failed_result, &input_mint, &output_mint, ui_amount) {
+            if let Err(log_err) = log_transaction_to_csv(start_time, &failed_result, &input_mint, &output_mint, ui_amount, rsi14) {
                 eprintln!("⚠️  Failed to log transaction to CSV: {}", log_err);
             }
             transaction_signature = "failed".to_string();
@@ -1355,6 +2033,7 @@ async fn swap_with_record(
         fee_usdc: fee_usdc_value,
         transaction_signature: transaction_signature.clone(),
         status,
+        rsi14, // Giá trị RSI14 tại thời điểm giao dịch
     };
     
     {
